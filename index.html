@@ -2253,6 +2253,7 @@ function renderResult(){
     ${card}
     <div class="row" style="margin-top:16px;">
       ${quiz.practice ? `<button class="btn" onclick="practiceAgain()">🔁 Practice again</button>` : ''}
+      ${quiz.practice && quiz.practice.srcQuizId ? `<button class="btn secondary" onclick="openLeaderboardDialog('${quiz.practice.srcQuizId}')">🏆 Leaderboard</button>` : ''}
       <button class="btn" onclick="downloadResultPdf()">Download PDF</button>
       <button class="btn secondary" onclick="goHome()">Done</button>
     </div>
