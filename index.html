@@ -677,6 +677,7 @@ function genCode(){
   let s=''; for(let i=0;i<6;i++) s+=chars[Math.floor(Math.random()*chars.length)];
   return s;
 }
+function fmtExp(s){return escapeHtml(String(s||'').replace(/\\n/g,'\n'));}
 function escapeHtml(s){
   return String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
@@ -2168,7 +2169,7 @@ function renderResult(){
         <div class="banner-sub">✓ ${sc.correct} · ✗ ${sc.wrong} · — ${sc.skipped}${sc.neg?` · −${sc.neg} per wrong`:''} · ⏱ ${fmtTime(state.lastTimeTaken)}</div></div>
       ${renderLeaderboard(quiz, true)}
       <div class="q-card"><div class="passage-box">${renderClozePassage(quiz, true)}</div>
-        ${quiz.blanks.map((b,i)=>b.explanation ? `<div class="explain">💡 Blank ${i+1}: ${escapeHtml(b.explanation)}</div>`:'').join('')}
+        ${quiz.blanks.map((b,i)=>b.explanation ? `<div class="explain">💡 Blank ${i+1}: ${fmtExp(b.explanation)}</div>`:'').join('')}
       </div>
       <div class="row" style="margin-top:16px;">
         <button class="btn" onclick="downloadResultPdf()">Download PDF</button>
@@ -2213,7 +2214,7 @@ function renderResult(){
             ${oi===q.correctIndex ? '<span class="mark ok">✓ correct</span>' : (oi===picked?'<span class="mark bad">✗ your answer</span>':'')}
           </div>`;
         }).join('')}
-        ${q.explanation ? `<div class="explain">💡 ${escapeHtml(q.explanation)}</div>` : ''}
+        ${q.explanation ? `<div class="explain">💡 ${fmtExp(q.explanation)}</div>` : ''}
       </div>
       <div class="qnav-row">
         <button class="btn secondary" ${pos<=0?'disabled':''} onclick="reviewStep(-1)">⟵ Previous</button>
@@ -2709,7 +2710,7 @@ async function downloadAnswerKeyPdf(quizId){
     html = quiz.questions.map((q,i)=>`
       <div class="p-q"><b>${i+1}. ${escapeHtml(q.question)}</b><br>
       <div class="p-opt p-correct">Answer: ${escapeHtml(q.options[q.correctIndex])}</div>
-      ${q.explanation ? `<div><i>${escapeHtml(q.explanation)}</i></div>` : ''}
+      ${q.explanation ? `<div style="white-space:pre-line"><i>${fmtExp(q.explanation)}</i></div>` : ''}
       </div>`).join('');
   } else {
     let idx=0;
@@ -2718,7 +2719,7 @@ async function downloadAnswerKeyPdf(quizId){
       return `<span class="p-correct">${escapeHtml(b.options[b.correctIndex])}</span>`;
     });
     html = `<div class="p-q">${passageHtml}</div>
-      ${quiz.blanks.map((b,i)=>b.explanation ? `<div><i>Blank ${i+1}: ${escapeHtml(b.explanation)}</i></div>` : '').join('')}`;
+      ${quiz.blanks.map((b,i)=>b.explanation ? `<div style="white-space:pre-line"><i>Blank ${i+1}: ${fmtExp(b.explanation)}</i></div>` : '').join('')}`;
   }
   printNow(html, quiz.name + ' — Answer Key');
 }
@@ -2736,7 +2737,7 @@ function downloadResultPdf(){
           let cls = oi===q.correctIndex ? 'p-correct' : (oi===picked ? 'p-wrong':'');
           return `<div class="p-opt ${cls}">${String.fromCharCode(65+oi)}. ${escapeHtml(o)}${oi===q.correctIndex?' (correct)':''}${oi===picked && picked!==q.correctIndex?' (your answer)':''}</div>`;
         }).join('')}
-        ${q.explanation?`<div><i>${escapeHtml(q.explanation)}</i></div>`:''}
+        ${q.explanation?`<div style="white-space:pre-line"><i>${fmtExp(q.explanation)}</i></div>`:''}
       </div>`;
     }).join('');
   } else {
