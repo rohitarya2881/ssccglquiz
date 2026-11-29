@@ -1315,6 +1315,7 @@ const CLOZE_EXAMPLE = `{
 function parseBank(type, raw){
   let parsed;
   try{ parsed = JSON.parse(raw); }catch(e){ throw new Error('Invalid JSON: '+e.message); }
+  (function fix(o){ if(Array.isArray(o)) o.forEach(fix); else if(o && typeof o==='object'){ for(const k in o){ if(k==='explanation' && typeof o[k]==='string') o[k]=o[k].replace(/\\n/g,'\n'); else fix(o[k]); } } })(parsed);
   if(type==='mcq'){
     if(!Array.isArray(parsed) || !parsed.length) throw new Error('Expected a JSON array of questions');
     parsed.forEach((q,i)=>{
