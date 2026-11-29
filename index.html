@@ -2458,7 +2458,14 @@ async function ensureProfileData(force){
     const fileId = list[0].chapterId && findNode(tree, list[0].chapterId) ? list[0].chapterId : '__other';
     return {id, list, best:list.slice().sort(cmpAttempts)[0], last:list[0], fileId};
   }).sort((a,b)=> b.last.submittedAt - a.last.submittedAt);
-  state.profileData = {user:state.userKey, account, tree, allEntries, all, groupList};
+  const pgroups = {};
+  allEntries.filter(h=>h.practice).forEach(h=>{ const key = (h.quizId && h.quizId!=='practice') ? h.quizId : 'f:'+(h.chapterId||'none'); (pgroups[key] = pgroups[key] || []).push(h); });
+  const practiceList = Object.keys(pgroups).map(key=>{
+    const list = pgroups[key];   // newest first
+    return {id: key.startsWith('f:') ? null : key, key, list, last:list[0],
+      fileId: list[0].chapterId && findNode(tree, list[0].chapterId) ? list[0].chapterId : '__other'};
+  }).sort((a,b)=> b.last.submittedAt - a.last.submittedAt);
+  state.profileData = {user:state.userKey, account, tree, allEntries, all, groupList, practiceList};
   return state.profileData;
 }
 async function getQuizzes(ids){
@@ -2511,6 +2518,47 @@ function renderGroupCard(g, quizMap, tree, withPath){
     </div>`;
 }
 
+function renderPracticeGroup(g, quizMap, tree){
+  const quiz = g.id ? quizMap[g.id] : null;
+  const n = g.list.length, l = g.last;
+  const rows = g.list.slice(0,30).map((h,i)=>`
+    <div class="att-row">
+      <span class="att-no">#${n-i}</span>
+      <span class="att-when">${new Date(h.submittedAt).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'})}</span>
+      <span class="att-score">${fmtMarks(h.score)}/${h.total} · ${h.pct}%</span>
+      <span class="att-time">${h.timeTaken!=null?'⏱ '+fmtTime(h.timeTaken):''}</span>
+      <span class="att-star"></span>
+    </div>`).join('');
+  return `
+    <div class="hist-item hgroup">
+      <div class="hg-top" ${n>1?'onclick="toggleHistGroup(this)" style="cursor:pointer;"':''}>
+        <div class="hg-title">
+          <div class="name">${escapeHtml(l.quizName)}</div>
+          <div class="sub path">📁 ${escapeHtml(pathLabel(tree, g.fileId))}</div>
+          <div class="sub">${n} round${n===1?'':'s'} · last ${new Date(l.submittedAt).toLocaleDateString('en-IN',{day:'numeric',month:'short'})}</div>
+        </div>
+        <span class="rank-pill">🎯 practice</span>
+      </div>
+      <div class="hg-stats">
+        <span class="hg-lbl">Last</span>
+        <span class="hg-chip main">${fmtMarks(l.score)}/${l.total}</span>
+        <span class="hg-chip">${l.pct}%</span>
+        ${l.timeTaken!=null?`<span class="hg-chip">⏱ ${fmtTime(l.timeTaken)}</span>`:''}
+      </div>
+      <div class="hist-actions hg-actions">
+        ${quiz
+          ? `<button class="btn small" onclick="startQuiz('${g.id}')">🎯 Practice again</button>
+             <button class="btn secondary small" onclick="openLeaderboardDialog('${g.id}')">🏆 Ranks</button>`
+          : g.id ? `<span class="hint" style="margin:0; flex:1;">Quiz removed by admin</span>`
+                 : `<button class="btn small" onclick="startPractice('${g.fileId}')" ${g.fileId==='__other'?'style="display:none"':''}>🔖 Practice bookmarks</button>`}
+        ${n>1 ? `<button class="btn secondary small hg-toggle" onclick="toggleHistGroup(this)">Rounds <span class="chev">▾</span></button>` : ''}
+      </div>
+      ${n>1 ? `<div class="hg-list">${rows}</div>` : ''}
+    </div>`;
+}
+function profTab(t){ state.profTab = t; state.profPLimit = 5; render(); }
+function profMore(){ state.profPLimit = (state.profPLimit||5)+10; render(); }
+
 const PROFILE_RECENT_QUIZZES = 5;     // how many recent quizzes the profile page shows
 const PROFILE_RECENT_BOOKMARK_FILES = 3;   // how many bookmark files the profile page shows
 
@@ -2535,6 +2583,15 @@ async function renderProfile(){
   const recentHtml = recent.length
     ? recent.map(g=>renderGroupCard(g, quizMap, tree, true)).join('')
     : `<p class="hint">No quizzes attempted yet — take one and it'll show up here.</p>`;
+
+  const practiceList = d.practiceList || [];
+  const ptab = state.profTab === 'practice' ? 'practice' : 'quizzes';
+  const plimit = state.profPLimit || 5;
+  const pshown = practiceList.slice(0, plimit);
+  const pmap = await getQuizzes(pshown.filter(g=>g.id).map(g=>g.id));
+  const practiceHtml = pshown.length
+    ? pshown.map(g=>renderPracticeGroup(g, pmap, tree)).join('') + (practiceList.length>pshown.length ? `<button class="btn secondary browse-btn" onclick="profMore()">Show more (${practiceList.length-pshown.length} left)</button>` : '')
+    : `<p class="hint">No practice rounds yet — pick 🎯 or 🔖 when you start a quiz and it'll show up here. Practice isn't ranked.</p>`;
 
   const bmGroups = bmFilesGrouped(tree);
   const bmTotal = (state.bookmarks||[]).length;
@@ -2571,9 +2628,16 @@ async function renderProfile(){
       <div class="stat-box"><div class="stat-num">${st.today}</div><div class="stat-label">Quizzes today</div></div>
     </div>
     ${renderCalendar(counts)}
-    <div class="section-title" style="margin-top:14px;">🕘 Recent quizzes <span class="hint" style="display:inline; margin-left:6px;">${groupList.length>recent.length ? `latest ${recent.length} of ${groupList.length}` : `${groupList.length} quiz${groupList.length===1?'':'zes'}`}</span></div>
+    <div class="fchips" style="margin-top:14px;">
+      <button class="fchip ${ptab==='quizzes'?'on':''}" onclick="profTab('quizzes')">🕘 Quizzes <b>${groupList.length}</b></button>
+      <button class="fchip ${ptab==='practice'?'on':''}" onclick="profTab('practice')">🎯 Practice <b>${practiceList.length}</b></button>
+    </div>
+    ${ptab==='quizzes' ? `
+    <div class="section-title" style="margin-top:6px;">Recent quizzes <span class="hint" style="display:inline; margin-left:6px;">${groupList.length>recent.length ? `latest ${recent.length} of ${groupList.length}` : `${groupList.length} quiz${groupList.length===1?'':'zes'}`}</span></div>
     ${recentHtml}
-    ${groupList.length ? `<button class="btn secondary browse-btn" onclick="openLibrary('quizzes')">📂 Browse all quizzes by file (${groupList.length})</button>` : ''}
+    ${groupList.length ? `<button class="btn secondary browse-btn" onclick="openLibrary('quizzes')">📂 Browse all quizzes by file (${groupList.length})</button>` : ''}` : `
+    <div class="section-title" style="margin-top:6px;">Practice rounds <span class="hint" style="display:inline; margin-left:6px;">not ranked · ${practiceList.length} quiz${practiceList.length===1?'':'zes'}</span></div>
+    ${practiceHtml}`}
     <div class="section-title" style="margin-top:18px;">🔖 Bookmarks <span class="hint" style="display:inline; margin-left:6px;">${bmTotal} question${bmTotal===1?'':'s'} · ${bmGroups.length} file${bmGroups.length===1?'':'s'}</span></div>
     ${bmHtml}
     ${bmGroups.length ? `<button class="btn secondary browse-btn" onclick="openLibrary('bookmarks')">📂 Browse all bookmarks by file (${bmGroups.length})</button>` : ''}
