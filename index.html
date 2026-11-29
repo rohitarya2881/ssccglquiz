@@ -206,6 +206,8 @@
     border:1px solid var(--card-border);
   }
   .q-num{font-family:var(--font-mono); font-weight:700; color:var(--pen-red); font-size:.85rem; margin-bottom:6px;}
+  .q-text,.p-q,.p-opt,.opt span{white-space:pre-line;}
+  .passage-box{white-space:pre-line;}
   .q-text{font-size:1.02rem; font-weight:600; margin-bottom:14px;}
   .opt{
     display:flex; align-items:center; gap:10px; padding:10px 12px; border-radius:8px; border:1.5px solid var(--card-border);
@@ -1858,11 +1860,11 @@ function renderAttempt(){
   const questionCard = `
     <div class="q-card">
       <div class="q-num" style="display:flex; justify-content:space-between; align-items:center; gap:8px;"><span>Question ${i+1} of ${total}</span>${bmBtn(i)}</div>
-      <div class="q-text">${escapeHtml(q.question)}</div>
+      <div class="q-text">${fmtExp(q.question)}</div>
       ${q.options.map((opt,oi)=>`
         <div class="opt ${state.answers[i]===oi?'selected':''}" onclick="pickAnswer(${i},${oi})">
           <span class="letter">${String.fromCharCode(65+oi)}</span>
-          <span>${escapeHtml(opt)}</span>
+          <span>${fmtExp(opt)}</span>
         </div>
       `).join('')}
     </div>
@@ -1915,7 +1917,7 @@ function formatRemaining(){
 
 function renderClozePassage(quiz, showAnswers){
   let idx = 0;
-  return quiz.passage.replace(/___(\d+)___/g, ()=>{
+  return quiz.passage.replace(/\\n/g,'\n').replace(/___(\d+)___/g, ()=>{
     const blankIndex = idx; idx++;
     const blank = quiz.blanks[blankIndex];
     const selected = state.answers[blankIndex];
@@ -2204,14 +2206,14 @@ function renderResult(){
         <div class="q-num" style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
           <span>Question ${qi+1} of ${total}</span><span style="display:flex; align-items:center; gap:8px;">${stLabel}${bmBtn(qi)}</span>
         </div>
-        <div class="q-text">${escapeHtml(q.question)}</div>
+        <div class="q-text">${fmtExp(q.question)}</div>
         ${q.options.map((opt,oi)=>{
           let cls='opt';
           if(oi===q.correctIndex) cls+=' correct';
           else if(oi===picked) cls+=' wrong-picked';
           return `<div class="${cls}" style="cursor:default;">
             <span class="letter">${String.fromCharCode(65+oi)}</span>
-            <span>${escapeHtml(opt)}</span>
+            <span>${fmtExp(opt)}</span>
             ${oi===q.correctIndex ? '<span class="mark ok">✓ correct</span>' : (oi===picked?'<span class="mark bad">✗ your answer</span>':'')}
           </div>`;
         }).join('')}
@@ -2694,11 +2696,11 @@ async function downloadBlankPdf(quizId){
   let html='';
   if(quiz.type==='mcq'){
     html = quiz.questions.map((q,i)=>`
-      <div class="p-q"><b>${i+1}. ${escapeHtml(q.question)}</b><br>
-      ${q.options.map((o,oi)=>`<div class="p-opt">${String.fromCharCode(65+oi)}. ${escapeHtml(o)}</div>`).join('')}
+      <div class="p-q"><b>${i+1}. ${fmtExp(q.question)}</b><br>
+      ${q.options.map((o,oi)=>`<div class="p-opt">${String.fromCharCode(65+oi)}. ${fmtExp(o)}</div>`).join('')}
       </div>`).join('');
   } else {
-    html = `<p>${quiz.passage.replace(/___(\d+)___/g,'______')}</p>`;
+    html = `<p>${quiz.passage.replace(/\\n/g,'\n').replace(/___(\d+)___/g,'______')}</p>`;
   }
   printNow(html, quiz.name);
 }
@@ -2709,13 +2711,13 @@ async function downloadAnswerKeyPdf(quizId){
   let html='';
   if(quiz.type==='mcq'){
     html = quiz.questions.map((q,i)=>`
-      <div class="p-q"><b>${i+1}. ${escapeHtml(q.question)}</b><br>
+      <div class="p-q"><b>${i+1}. ${fmtExp(q.question)}</b><br>
       <div class="p-opt p-correct">Answer: ${escapeHtml(q.options[q.correctIndex])}</div>
       ${q.explanation ? `<div style="white-space:pre-line"><i>${fmtExp(q.explanation)}</i></div>` : ''}
       </div>`).join('');
   } else {
     let idx=0;
-    const passageHtml = quiz.passage.replace(/___(\d+)___/g, ()=>{
+    const passageHtml = quiz.passage.replace(/\\n/g,'\n').replace(/___(\d+)___/g, ()=>{
       const b = quiz.blanks[idx]; idx++;
       return `<span class="p-correct">${escapeHtml(b.options[b.correctIndex])}</span>`;
     });
@@ -2733,10 +2735,10 @@ function downloadResultPdf(){
     html = quiz.questions.map((q,i)=>{
       const picked = state.answers[i];
       if(picked===q.correctIndex) correct++;
-      return `<div class="p-q"><b>${i+1}. ${escapeHtml(q.question)}</b><br>
+      return `<div class="p-q"><b>${i+1}. ${fmtExp(q.question)}</b><br>
         ${q.options.map((o,oi)=>{
           let cls = oi===q.correctIndex ? 'p-correct' : (oi===picked ? 'p-wrong':'');
-          return `<div class="p-opt ${cls}">${String.fromCharCode(65+oi)}. ${escapeHtml(o)}${oi===q.correctIndex?' (correct)':''}${oi===picked && picked!==q.correctIndex?' (your answer)':''}</div>`;
+          return `<div class="p-opt ${cls}">${String.fromCharCode(65+oi)}. ${fmtExp(o)}${oi===q.correctIndex?' (correct)':''}${oi===picked && picked!==q.correctIndex?' (your answer)':''}</div>`;
         }).join('')}
         ${q.explanation?`<div style="white-space:pre-line"><i>${fmtExp(q.explanation)}</i></div>`:''}
       </div>`;
@@ -2745,7 +2747,7 @@ function downloadResultPdf(){
     total = quiz.blanks.length;
     quiz.blanks.forEach((b,i)=>{ if(state.answers[i]===b.correctIndex) correct++; });
     let idx=0;
-    const passageHtml = quiz.passage.replace(/___(\d+)___/g, ()=>{
+    const passageHtml = quiz.passage.replace(/\\n/g,'\n').replace(/___(\d+)___/g, ()=>{
       const b = quiz.blanks[idx]; const sel = state.answers[idx]; idx++;
       const correctTxt = b.options[b.correctIndex];
       const selTxt = sel!==undefined ? b.options[sel] : '(blank)';
