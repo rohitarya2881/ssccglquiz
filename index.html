@@ -92,6 +92,14 @@
   .btn.secondary{background:transparent; color:var(--chalk); border:1.5px solid var(--chalk-dim);}
   .btn.secondary:hover{border-color:var(--chalk-yellow); color:var(--chalk-yellow);}
   .btn.danger{background:var(--pen-red); color:#fff;}
+  #topbar{position:fixed; top:0; left:0; height:3px; width:100%; z-index:9999; opacity:0; pointer-events:none; transition:opacity .15s;
+    background:linear-gradient(90deg,transparent,var(--chalk-yellow),transparent); background-size:40% 100%; background-repeat:no-repeat; animation:topbarSlide 1s linear infinite;}
+  #topbar.on{opacity:1;}
+  #spin{position:fixed; top:50%; left:50%; width:44px; height:44px; margin:-22px 0 0 -22px; z-index:9998; border-radius:50%;
+    border:4px solid rgba(255,255,255,.18); border-top-color:var(--chalk-yellow); animation:spinR .8s linear infinite; opacity:0; pointer-events:none; transition:opacity .15s;}
+  #spin.on{opacity:1;}
+  @keyframes spinR{to{transform:rotate(360deg);}}
+  @keyframes topbarSlide{from{background-position:-40% 0;}to{background-position:140% 0;}}
   .btn.small{padding:6px 12px; font-size:.8rem;}
   .btn:disabled{opacity:.45; cursor:not-allowed;}
 
@@ -786,7 +794,41 @@ function pathToNode(nodes, id, trail){
 }
 
 /* ---------------- render root ---------------- */
+function prefetchUser(){
+  if(!state.userKey || state._pf) return;
+  state._pf = (async()=>{
+    await Promise.all([ loadBookmarks(), loadSeenStore(), getStructure(), getLiveListCached(), ensureProfileData() ]);
+    const d = state.profileData;
+    if(d) await getQuizzes([...new Set(d.groupList.slice(0,5).map(g=>g.id).concat((d.practiceList||[]).slice(0,5).filter(g=>g.id).map(g=>g.id)))]);
+  })().catch(()=>{}).finally(()=>{ state._pf = null; });
+}
+async function getLiveListCached(){
+  const c = state.liveCache;
+  if(c && Date.now()-c.t < 30000) return c.list;
+  const list = await getLiveList();
+  state.liveCache = {t:Date.now(), list};
+  // warm up the quiz records so tapping Start is instant
+  state.quizPre = state.quizPre || {};
+  list.forEach(x=>{ const e = state.quizPre[x.id]; if(!e || Date.now()-e.t>300000) sGet('quiz:'+x.id).then(q=>{ if(q) state.quizPre[x.id] = {q, t:Date.now()}; }); });
+  return list;
+}
+let busyN = 0, busyTimer = null;
+function busy(on){
+  busyN = Math.max(0, busyN + (on?1:-1));
+  let el = document.getElementById('topbar');
+  if(!el){ el = document.createElement('div'); el.id = 'topbar'; document.body.appendChild(el); }
+  clearTimeout(busyTimer);
+  let sp = document.getElementById('spin');
+  if(!sp){ sp = document.createElement('div'); sp.id = 'spin'; document.body.appendChild(sp); }
+  if(busyN>0){ busyTimer = setTimeout(()=>{ el.classList.add('on'); sp.classList.add('on'); }, 250); }
+  else { el.classList.remove('on'); sp.classList.remove('on'); }
+}
 async function render(){
+  busy(true);
+  try{ await renderInner(); } finally { busy(false); }
+  if(state.userKey && ['home','browse','result'].includes(state.view)) setTimeout(prefetchUser, 300);
+}
+async function renderInner(){
   const app = document.getElementById('app');
   let inner = '';
   if(state.view==='home') inner = renderHome();
@@ -1100,7 +1142,7 @@ async function runRestore(){
       const { error } = await sb.from('quiz_kv').upsert(batch);
       if(error) throw error;
     }
-    structureCache = null; state.quizCache = {}; state.profileData = null;
+    structureCache = null; state.quizCache = {}; state.profileData = null; state.seenStore = null; state.bookmarks = null;
     toast(`Restored ${restoreRows.length} records`);
     restoreRows = null; state.view = 'admin'; render();
   }catch(e){ toast('Restore failed: '+(e.message||e)); btn.disabled = false; btn.textContent = 'Restore now'; }
@@ -1605,6 +1647,7 @@ async function bmRemove(fileId, qid){
 // which questions (per file) this user has already been shown in a submitted quiz
 async function loadSeenStore(){
   const key = 'seen:'+state.userKey;
+  if(state.seenStore && state.seenFor===state.userKey) return state.seenStore;
   let store = await sGet(key);
   if(!store){   // first time: rebuild from the quizzes already in history
     const sets = {};
@@ -1620,6 +1663,7 @@ async function loadSeenStore(){
     store = {}; Object.keys(sets).forEach(f=>{ store[f] = [...sets[f]]; });
     await sSet(key, store);
   }
+  state.seenStore = store; state.seenFor = state.userKey;
   return store;
 }
 async function markSeen(fileId, questions){
@@ -1628,6 +1672,7 @@ async function markSeen(fileId, questions){
   const st = new Set(store[fileId] || []);
   questions.forEach(q=>st.add(qidOf(q)));
   store[fileId] = [...st];
+  state.seenStore = store; state.seenFor = state.userKey;
   await sSet('seen:'+state.userKey, store);
 }
 
@@ -1795,7 +1840,8 @@ function liveSinceLabel(ts){
 
 /* ---------------- TAKE QUIZ (enter code) ---------------- */
 async function renderBrowse(){
-  const [live, hist] = await Promise.all([ getLiveList(), state.userKey ? sGet('history:'+state.userKey) : null ]);
+  const pd = (state.profileData && state.profileData.user===state.userKey) ? state.profileData : null;
+  const [live, hist] = await Promise.all([ getLiveListCached(), pd ? pd.allEntries : (state.userKey ? sGet('history:'+state.userKey) : null) ]);
   const done = {};   // quizId -> this user's best full attempt
   (hist||[]).filter(h=>!h.practice).forEach(h=>{ const c = done[h.quizId]; if(!c || cmpAttempts(h,c)<0) done[h.quizId] = h; });
   const liveHtml = live.length ? `
@@ -1869,11 +1915,16 @@ function startQuizByCodeInput(){
 
 async function startQuiz(code){
   requireName(async ()=>{
-    const quiz = await sGet('quiz:'+code);
+    busy(true);
+    let quiz, store;
+    try{
+      const pre = state.quizPre && state.quizPre[code];
+      const quizP = (pre && Date.now()-pre.t < 300000) ? Promise.resolve(JSON.parse(JSON.stringify(pre.q))) : sGet('quiz:'+code);
+      [quiz] = await Promise.all([ quizP, loadBookmarks(), loadSeenStore() ]);
+      store = state.seenStore || {};
+    } finally { busy(false); }
     if(!quiz){ toast('No quiz found with that code'); return; }
     if(quiz.type==='mcq' && quiz.chapterId){
-      await loadBookmarks(true);
-      const store = await loadSeenStore();
       const seen = new Set(store[quiz.chapterId] || []);
       const isMarked = q => state.bookmarks.some(b=>b.fileId===quiz.chapterId && b.qid===qidOf(q));
       const marked = quiz.questions.filter(isMarked);
@@ -2053,6 +2104,79 @@ function computeScore(quiz, answers){
   return {correct, wrong, skipped: total-correct-wrong, total, neg, marks, pct: total ? Math.round((marks/total)*100) : 0};
 }
 
+/* ---- submissions are saved in the background so the result opens instantly ---- */
+function getPending(){ try{ return JSON.parse(localStorage.getItem('qb_pending')||'[]'); }catch(e){ return []; } }
+function setPending(a){ try{ localStorage.setItem('qb_pending', JSON.stringify(a)); }catch(e){} }
+let savingN = 0;
+window.addEventListener('beforeunload', e=>{ if(savingN>0){ e.preventDefault(); e.returnValue = ''; } });
+
+async function persistJob(job){
+  // idempotent: safe to run again if an earlier try was interrupted
+  const uk = job.userKey;
+  const histKey = 'history:'+uk;
+  const [fq, hist0, srcQ] = await Promise.all([
+    job.kind==='full' ? sGet('quiz:'+job.quizId) : null,
+    uk ? sGet(histKey) : null,
+    (job.kind==='practice' && job.srcId) ? sGet('quiz:'+job.srcId) : null
+  ]);
+  const writes = [];
+  let freshQuiz = null;
+  if(job.kind==='full' && fq){
+    fq.attempts = fq.attempts || [];
+    if(!fq.attempts.some(a=>a.id===job.attempt.id)){ fq.attempts.push(job.attempt); writes.push(sSet('quiz:'+job.quizId, fq)); }
+    freshQuiz = fq;
+  }
+  if(job.kind==='practice' && srcQ){
+    srcQ.practiceAttempts = srcQ.practiceAttempts || [];
+    if(!srcQ.practiceAttempts.some(a=>a.id===job.practiceRec.id)){
+      srcQ.practiceAttempts.push(job.practiceRec);
+      if(srcQ.practiceAttempts.length>500) srcQ.practiceAttempts.splice(0, srcQ.practiceAttempts.length-500);
+      writes.push(sSet('quiz:'+job.srcId, srcQ));
+    }
+  }
+  if(uk){
+    const hist = hist0 || [];
+    if(!hist.some(h=>h.attId===job.histEntry.attId)){
+      hist.push(job.histEntry);
+      if(hist.length>1500) hist.splice(0, hist.length-1500);
+      writes.push(sSet(histKey, hist));
+    }
+    if(job.chapterId && job.qids && job.qids.length){
+      if(uk===state.userKey){
+        const store = await loadSeenStore();
+        const st = new Set(store[job.chapterId] || []);
+        job.qids.forEach(q=>st.add(q));
+        store[job.chapterId] = [...st];
+        state.seenStore = store; state.seenFor = uk;
+        writes.push(sSet('seen:'+uk, store));
+      }
+    }
+  }
+  const res = await Promise.all(writes);
+  return { ok: res.every(r=>r!==false), freshQuiz };
+}
+async function runJob(job){
+  savingN++;
+  try{
+    const r = await persistJob(job);
+    if(r.ok){
+      setPending(getPending().filter(j=>j.attId!==job.attId));
+      state.profileData = null; state.quizCache = {};
+      if(r.freshQuiz && state.view==='result' && state.currentQuiz && state.currentQuiz.id===job.quizId && !state.currentQuiz.practice){
+        state.currentQuiz.attempts = r.freshQuiz.attempts;      // latest ranks incl. other people
+        const el = document.getElementById('resLb');
+        if(el) el.innerHTML = renderLeaderboard(state.currentQuiz, true);
+      }
+      prefetchUser();
+    } else toast('Could not save your attempt — it will retry automatically');
+  }catch(e){ toast('Could not save your attempt — it will retry automatically'); }
+  finally{ savingN--; }
+}
+async function flushPending(){
+  const list = getPending();
+  for(const job of list){ if(!savingN) await runJob(job); }
+}
+
 async function submitQuiz(force){
   const quiz = state.currentQuiz;
   const total = quiz.type==='mcq' ? quiz.questions.length : quiz.blanks.length;
@@ -2063,62 +2187,34 @@ async function submitQuiz(force){
   clearAttemptTimer();
   const sc = computeScore(quiz, state.answers);
   const timeTaken = Math.min(Math.round((Date.now()-(state.attemptStart||Date.now()))/1000), quiz.timeLimitMinutes ? quiz.timeLimitMinutes*60 : Infinity);
+  const now = Date.now();
+  const attId = uid('att');
+  const uk = state.userKey || null;
+  const qids = (quiz.type==='mcq' && quiz.questions) ? quiz.questions.map(qidOf) : [];
+  let job = null;
 
   if(quiz.practice){   // practice round: never touches the quiz's leaderboard
-    if(state.userKey){
-      const histKey = 'history:'+state.userKey;
-      const hist = (await sGet(histKey)) || [];
-      hist.push({quizId: quiz.practice.srcQuizId || 'practice', quizName: quiz.name, chapterId: quiz.practice.fileId,
-        score: sc.marks, correct: sc.correct, wrong: sc.wrong, total: sc.total, pct: sc.pct, timeTaken, submittedAt: Date.now(), practice: true});
-      if(hist.length>1500) hist.splice(0, hist.length-1500);
-      await sSet(histKey, hist);
-      await markSeen(quiz.practice.fileId, quiz.questions);
-      if(quiz.practice.srcQuizId){   // visible on that quiz's leaderboard, in a separate un-ranked list
-        const srcQ = await sGet('quiz:'+quiz.practice.srcQuizId);
-        if(srcQ){
-          srcQ.practiceAttempts = srcQ.practiceAttempts || [];
-          srcQ.practiceAttempts.push({id: uid('pr'), userKey: state.userKey, userName: state.userName || 'Anonymous',
-            mode: quiz.practice.mode || 'bookmarked', score: sc.marks, correct: sc.correct, wrong: sc.wrong, total: sc.total, pct: sc.pct, timeTaken, submittedAt: Date.now()});
-          if(srcQ.practiceAttempts.length>500) srcQ.practiceAttempts.splice(0, srcQ.practiceAttempts.length-500);
-          await sSet('quiz:'+quiz.practice.srcQuizId, srcQ);
-        }
-      }
+    if(uk){
+      const histEntry = {attId, quizId: quiz.practice.srcQuizId || 'practice', quizName: quiz.name, chapterId: quiz.practice.fileId,
+        score: sc.marks, correct: sc.correct, wrong: sc.wrong, total: sc.total, pct: sc.pct, timeTaken, submittedAt: now, practice: true};
+      job = {attId, kind:'practice', userKey: uk, srcId: quiz.practice.srcQuizId || null, histEntry, chapterId: quiz.practice.fileId, qids,
+        practiceRec: {id: attId, userKey: uk, userName: state.userName || 'Anonymous', mode: quiz.practice.mode || 'bookmarked',
+          score: sc.marks, correct: sc.correct, wrong: sc.wrong, total: sc.total, pct: sc.pct, timeTaken, submittedAt: now}};
     }
-    state.submitted = true; state.lastTimeTaken = timeTaken; state.reviewQ = 0;
-    state.reviewFilter = wrongFirst(quiz); state.view = 'result'; render(); return;
+  } else {
+    const attemptRecord = {id: attId, userKey: uk, userName: state.userName || 'Anonymous',
+      score: sc.marks, correct: sc.correct, wrong: sc.wrong, neg: sc.neg, total: sc.total, pct: sc.pct, timeTaken, submittedAt: now};
+    // show it in the local copy right away; the saved leaderboard replaces this a moment later
+    quiz.attempts = (quiz.attempts||[]).concat(attemptRecord);
+    const histEntry = {attId, quizId: quiz.id, quizName: quiz.name, chapterId: quiz.chapterId,
+      score: sc.marks, correct: sc.correct, wrong: sc.wrong, total: sc.total, pct: sc.pct, timeTaken, submittedAt: now};
+    job = {attId, kind:'full', userKey: uk, quizId: quiz.id, attempt: attemptRecord, histEntry,
+      chapterId: (quiz.type==='mcq' && quiz.chapterId) ? quiz.chapterId : null, qids};
   }
 
-  const freshQuiz = (await sGet('quiz:'+quiz.id)) || quiz;
-  freshQuiz.attempts = freshQuiz.attempts || [];
-  if(quiz.type==='mcq') freshQuiz.questions = quiz.questions;
-  else freshQuiz.blanks = quiz.blanks;
-  const attemptRecord = {
-    id: uid('att'),
-    userKey: state.userKey || null,
-    userName: state.userName || 'Anonymous',
-    score: sc.marks, correct: sc.correct, wrong: sc.wrong, neg: sc.neg, total: sc.total, pct: sc.pct, timeTaken, submittedAt: Date.now()
-  };
-  freshQuiz.attempts.push(attemptRecord);
-  await sSet('quiz:'+quiz.id, freshQuiz);
-  state.currentQuiz = freshQuiz;
-
-  if(state.userKey){
-    const histKey = 'history:'+state.userKey;
-    const hist = (await sGet(histKey)) || [];
-    hist.push({
-      quizId: quiz.id, quizName: quiz.name, chapterId: quiz.chapterId,
-      score: sc.marks, correct: sc.correct, wrong: sc.wrong, total: sc.total, pct: sc.pct, timeTaken, submittedAt: Date.now()
-    });
-    if(hist.length>1500) hist.splice(0, hist.length-1500);
-    await sSet(histKey, hist);
-  }
-  if(quiz.type==='mcq' && quiz.chapterId) await markSeen(quiz.chapterId, quiz.questions);
-
-  state.submitted = true;
-  state.lastTimeTaken = timeTaken;
-  state.reviewQ = 0;
-  state.reviewFilter = wrongFirst(quiz);
-  state.view = 'result';
+  state.submitted = true; state.lastTimeTaken = timeTaken; state.reviewQ = 0;
+  state.reviewFilter = wrongFirst(quiz); state.view = 'result';
+  if(job){ setPending(getPending().concat([job])); runJob(job); }   // saved in the background
   render();
 }
 
@@ -2338,7 +2434,7 @@ function renderResult(){
       <div class="stat-box"><div class="stat-num" style="color:var(--chalk-dim);">${skip}</div><div class="stat-label">Skipped</div></div>
       <div class="stat-box"><div class="stat-num">${fmtTime(state.lastTimeTaken)}</div><div class="stat-label">Time taken</div></div>
     </div>
-    ${renderLeaderboard(quiz, true)}
+    <div id="resLb">${renderLeaderboard(quiz, true)}</div>
     ${quiz.practice ? `<div class="practice-note">🎯 Practice round — not on the leaderboard (it still counts in your activity). Remove the bookmark of questions you now know, or ☆ new difficult ones, then tap <b>Practice again</b> to drill only those.</div>` : ''}
     <div class="section-title" id="reviewTop" style="margin-top:8px;">🔍 Review answers</div>
     <div class="fchips">
@@ -2541,9 +2637,7 @@ function toggleHistGroup(el){
 async function ensureProfileData(force){
   if(!force && state.profileData && state.profileData.user===state.userKey) return state.profileData;
   if(force){ structureCache = null; state.quizCache = {}; }
-  const [account, hist] = await Promise.all([ sGet('account:'+state.userKey), sGet('history:'+state.userKey) ]);
-  await loadBookmarks(true);
-  const tree = await getStructure();
+  const [account, hist, , tree] = await Promise.all([ sGet('account:'+state.userKey), sGet('history:'+state.userKey), loadBookmarks(force), getStructure() ]);
   const allEntries = (hist||[]).slice().sort((a,b)=> b.submittedAt-a.submittedAt);
   const all = allEntries.filter(h=>!h.practice);   // real quiz attempts only
   const groups = {};
@@ -2674,7 +2768,10 @@ async function renderProfile(){
 
   // recent quizzes only — the rest live in the library, organised by file
   const recent = groupList.slice(0, PROFILE_RECENT_QUIZZES);
-  const quizMap = await getQuizzes(recent.map(g=>g.id));
+  const plimitNow = state.profPLimit || 5;
+  const needIds = [...new Set(recent.map(g=>g.id).concat((d.practiceList||[]).slice(0,plimitNow).filter(g=>g.id).map(g=>g.id)))];
+  const allMap = await getQuizzes(needIds);
+  const quizMap = allMap;
   const recentHtml = recent.length
     ? recent.map(g=>renderGroupCard(g, quizMap, tree, true)).join('')
     : `<p class="hint">No quizzes attempted yet — take one and it'll show up here.</p>`;
@@ -2683,7 +2780,7 @@ async function renderProfile(){
   const ptab = state.profTab === 'practice' ? 'practice' : 'quizzes';
   const plimit = state.profPLimit || 5;
   const pshown = practiceList.slice(0, plimit);
-  const pmap = await getQuizzes(pshown.filter(g=>g.id).map(g=>g.id));
+  const pmap = await getQuizzes(pshown.filter(g=>g.id).map(g=>g.id));   // already cached above
   const practiceHtml = pshown.length
     ? pshown.map(g=>renderPracticeGroup(g, pmap, tree)).join('') + (practiceList.length>pshown.length ? `<button class="btn secondary browse-btn" onclick="profMore()">Show more (${practiceList.length-pshown.length} left)</button>` : '')
     : `<p class="hint">No practice rounds yet — pick 🎯 or 🔖 when you start a quiz and it'll show up here. Practice isn't ranked.</p>`;
@@ -2967,6 +3064,7 @@ async function installApp(){
 if('serviceWorker' in navigator && (location.protocol==='https:' || location.hostname==='localhost')){
   window.addEventListener('load', ()=>{ navigator.serviceWorker.register('sw.js').catch(()=>{}); });
 }
+setTimeout(()=>{ try{ flushPending(); }catch(e){} }, 2000);
 boot();
 </script>
 </body>
