@@ -800,6 +800,7 @@ async function render(){
   else if(state.view==='library') inner = await renderLibrary();
   else if(state.view==='admin-leaderboard') inner = renderAdminLeaderboardView();
   else if(state.view==='admin-reset-password') inner = renderAdminResetPassword();
+  else if(state.view==='admin-restore') inner = renderAdminRestore();
 
   app.innerHTML = `
     <div class="board-frame">
@@ -1013,6 +1014,98 @@ async function adminUp(){
   adminGo(parent ? parent.id : null);
 }
 
+async function fetchAllKvRows(){
+  const rows = [];
+  for(let from=0;;from+=1000){
+    const { data, error } = await sb.from('quiz_kv').select('key,value,updated_at').order('key').range(from, from+999);
+    if(error) throw error;
+    rows.push(...(data||[]));
+    if(!data || data.length<1000) break;
+  }
+  return rows;
+}
+function saveBackupFile(rows, prefix){
+  const out = { app:'quiz-board', exportedAt:new Date().toISOString(), count:rows.length, rows };
+  const blob = new Blob([JSON.stringify(out)], {type:'application/json'});
+  const a = document.createElement('a');
+  const d = new Date(); const pad = n=>String(n).padStart(2,'0');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${prefix||'quizboard-backup'}-${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.json`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+}
+async function downloadBackup(){
+  if(!sb){ toast('Not connected to Supabase'); return; }
+  toast('Preparing backup…');
+  try{
+    const rows = await fetchAllKvRows();
+    saveBackupFile(rows);
+    toast(`Backup saved — ${rows.length} records`);
+  }catch(e){ toast('Backup failed: '+(e.message||e)); }
+}
+
+/* ---------------- RESTORE (separate screen on purpose) ---------------- */
+let restoreRows = null;
+function openAdminRestore(){ restoreRows = null; state.view = 'admin-restore'; render(); }
+function renderAdminRestore(){
+  return `
+    <div class="toolbar">
+      <button class="btn secondary small" onclick="state.view='admin'; render();">⟵ Back to Admin</button>
+    </div>
+    <div class="section-title">♻️ Restore from backup</div>
+    <p class="hint" style="margin-bottom:12px;">Choose a backup file made with the 💾 Backup button. Every record in the file is written back; if a record already exists it is <b>overwritten</b> with the backup's version. Records that are not in the file are left alone. Your current data is downloaded automatically as a safety copy first.</p>
+    <div class="field" style="max-width:420px;">
+      <label>Backup file (.json)</label>
+      <input type="file" id="restoreFile" accept=".json,application/json" onchange="onRestoreFile(this)">
+    </div>
+    <div id="restoreInfo" class="preview-line"></div>
+    <div id="restoreConfirm" style="display:none;">
+      <div class="field" style="max-width:420px;">
+        <label>Type RESTORE to confirm</label>
+        <input type="text" id="restoreWord" autocomplete="off" placeholder="RESTORE">
+      </div>
+      <div class="row"><button class="btn danger" id="restoreBtn" onclick="runRestore()">Restore now</button></div>
+    </div>
+  `;
+}
+async function onRestoreFile(inp){
+  const info = document.getElementById('restoreInfo'), conf = document.getElementById('restoreConfirm');
+  restoreRows = null; conf.style.display = 'none'; info.className = 'preview-line'; info.textContent = '';
+  const f = inp.files && inp.files[0]; if(!f) return;
+  try{
+    const data = JSON.parse(await f.text());
+    if(!data || data.app!=='quiz-board' || !Array.isArray(data.rows)) throw new Error('This is not a Quiz Board backup file');
+    const rows = data.rows.filter(r=>r && typeof r.key==='string' && r.key && r.value!==undefined);
+    if(!rows.length) throw new Error('The file has no records');
+    const by = {};
+    rows.forEach(r=>{ const k = r.key.includes(':') ? r.key.split(':')[0] : r.key; by[k] = (by[k]||0)+1; });
+    restoreRows = rows;
+    info.className = 'preview-line ok';
+    info.innerHTML = `✓ ${rows.length} records · made ${data.exportedAt ? new Date(data.exportedAt).toLocaleString('en-IN') : 'unknown date'}<br>` +
+      Object.keys(by).sort().map(k=>`${escapeHtml(k)}: ${by[k]}`).join(' · ');
+    conf.style.display = '';
+  }catch(e){ info.className = 'preview-line err'; info.textContent = e.message || 'Could not read the file'; }
+}
+async function runRestore(){
+  if(!restoreRows){ toast('Choose a backup file first'); return; }
+  if(document.getElementById('restoreWord').value.trim()!=='RESTORE'){ toast('Type RESTORE exactly to confirm'); return; }
+  const btn = document.getElementById('restoreBtn'); btn.disabled = true; btn.textContent = 'Restoring…';
+  try{
+    // safety copy of whatever is there right now
+    const current = await fetchAllKvRows();
+    if(current.length) saveBackupFile(current, 'quizboard-before-restore');
+    const now = new Date().toISOString();
+    for(let i=0;i<restoreRows.length;i+=200){
+      const batch = restoreRows.slice(i,i+200).map(r=>({key:r.key, value:r.value, updated_at:r.updated_at||now}));
+      const { error } = await sb.from('quiz_kv').upsert(batch);
+      if(error) throw error;
+    }
+    structureCache = null; state.quizCache = {}; state.profileData = null;
+    toast(`Restored ${restoreRows.length} records`);
+    restoreRows = null; state.view = 'admin'; render();
+  }catch(e){ toast('Restore failed: '+(e.message||e)); btn.disabled = false; btn.textContent = 'Restore now'; }
+}
+
 async function renderAdmin(){
   if(!state.adminUnlocked){ state.view='admin-gate'; return renderAdminGate(); }
   const tree = await getStructure();
@@ -1062,6 +1155,8 @@ async function renderAdmin(){
       ${path.length ? `<button class="btn secondary small" onclick="adminUp()">↑ Up</button>` : ''}
       ${actionBtns}
       <span class="sp"></span>
+      <button class="btn secondary small" onclick="downloadBackup()">💾 Backup</button>
+      <button class="btn secondary small" onclick="openAdminRestore()">♻️ Restore</button>
       <button class="btn secondary small" onclick="openAdminResetPassword()">🔑 Reset Password</button>
       <button class="btn secondary small" onclick="lockAdmin()">🔒 Lock</button>
     </div>
